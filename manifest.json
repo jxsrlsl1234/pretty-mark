@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "Pretty Mark",
+  "version": "1.0.0",
+  "description": "颜色分组书签与可持久化网页分组管理",
+  "action": {
+    "default_title": "Pretty Mark",
+    "default_icon": {
+      "16": "public/icon16.png",
+      "48": "public/icon48.png",
+      "128": "public/icon128.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "src/sidepanel/index.html"
+  },
+  "background": {
+    "service_worker": "src/background/index.ts",
+    "type": "module"
+  },
+  "permissions": ["bookmarks", "tabs", "tabGroups", "storage", "sidePanel"],
+  "icons": {
+    "16": "public/icon16.png",
+    "48": "public/icon48.png",
+    "128": "public/icon128.png"
+  }
+}
