@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import type { ActiveTabGroup, AppData, TabGroupColor, TabGroupSnapshot } from '../shared/types'
+import { normalizeTabGroupName } from '../shared/tabGroupName'
 import { sendMessage } from '../shared/messaging'
 import { formatRelativeTime } from '../shared/messaging'
 import { useActiveTabGroups } from '../shared/hooks/useAppData'
@@ -28,45 +29,56 @@ interface UnifiedGroupRow {
 function buildUnifiedGroups(active: ActiveTabGroup[], snapshots: TabGroupSnapshot[]): UnifiedGroupRow[] {
   const rows = new Map<string, UnifiedGroupRow>()
 
+  const upsert = (
+    name: string,
+    patch: Partial<UnifiedGroupRow> & Pick<UnifiedGroupRow, 'name'>,
+  ) => {
+    const normName = normalizeTabGroupName(name)
+    const existing = rows.get(normName)
+    const merged: UnifiedGroupRow = existing
+      ? {
+          key: existing.snapshotId ?? existing.key,
+          snapshotId: existing.snapshotId ?? patch.snapshotId,
+          chromeGroupId: patch.isActive ? patch.chromeGroupId ?? existing.chromeGroupId : existing.chromeGroupId ?? patch.chromeGroupId,
+          name: patch.name,
+          color: patch.isActive ? patch.color ?? existing.color : existing.color ?? patch.color ?? 'grey',
+          pageCount: patch.isActive ? patch.pageCount ?? existing.pageCount : existing.pageCount,
+          isActive: existing.isActive || Boolean(patch.isActive),
+          isPinned: existing.isPinned || Boolean(patch.isPinned),
+          lastActiveAt: Math.max(existing.lastActiveAt ?? 0, patch.lastActiveAt ?? 0) || existing.lastActiveAt,
+        }
+      : {
+          key: patch.snapshotId ?? (patch.chromeGroupId !== undefined ? `active-${patch.chromeGroupId}` : normName),
+          snapshotId: patch.snapshotId,
+          chromeGroupId: patch.chromeGroupId,
+          name: patch.name,
+          color: patch.color ?? 'grey',
+          pageCount: patch.pageCount ?? 0,
+          isActive: patch.isActive ?? false,
+          isPinned: patch.isPinned ?? false,
+          lastActiveAt: patch.lastActiveAt,
+        }
+
+    rows.set(normName, merged)
+  }
+
   for (const snapshot of snapshots.filter((item) => item.pinned)) {
-    rows.set(snapshot.id, {
-      key: snapshot.id,
+    upsert(snapshot.name, {
+      name: snapshot.name,
       snapshotId: snapshot.id,
       chromeGroupId: snapshot.chromeGroupId,
-      name: snapshot.name,
       color: snapshot.color,
       pageCount: snapshot.urls.length,
-      isActive: false,
       isPinned: true,
       lastActiveAt: snapshot.lastActiveAt,
     })
   }
 
   for (const group of active) {
-    const linked =
-      (group.snapshotId && rows.get(group.snapshotId)) ||
-      Array.from(rows.values()).find((row) => row.chromeGroupId === group.chromeGroupId)
-
-    if (linked) {
-      rows.set(linked.key, {
-        ...linked,
-        name: group.name,
-        color: group.color,
-        pageCount: group.tabCount,
-        isActive: true,
-        isPinned: group.pinned || linked.isPinned,
-        chromeGroupId: group.chromeGroupId,
-        snapshotId: linked.snapshotId ?? group.snapshotId,
-      })
-      continue
-    }
-
-    const key = group.snapshotId ?? `active-${group.chromeGroupId}`
-    rows.set(key, {
-      key,
+    upsert(group.name, {
+      name: group.name,
       snapshotId: group.snapshotId,
       chromeGroupId: group.chromeGroupId,
-      name: group.name,
       color: group.color,
       pageCount: group.tabCount,
       isActive: true,

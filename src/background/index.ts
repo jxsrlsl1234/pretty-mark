@@ -5,6 +5,11 @@ import {
   syncChromeBookmarks,
 } from '../shared/storage'
 import { pushGroupsToChromeBookmarkBar } from '../shared/chromeBookmarkBar'
+import {
+  dedupeTabGroupSnapshotsByName,
+  findPinnedSnapshotByName,
+  normalizeTabGroupName,
+} from '../shared/tabGroupName'
 import type {
   ActiveTabGroup,
   AppData,
@@ -47,19 +52,28 @@ function dedupeTabGroupSnapshots(snapshots: TabGroupSnapshot[]): TabGroupSnapsho
     }
   }
 
-  return Array.from(byKey.values())
+  return dedupeTabGroupSnapshotsByName(Array.from(byKey.values()))
 }
 
 function findSnapshotForChromeGroup(
   snapshots: TabGroupSnapshot[],
   chromeGroupId: number,
+  groupName?: string,
 ): TabGroupSnapshot | undefined {
   const mappedId = groupSnapshotMap.get(chromeGroupId)
   if (mappedId) {
     const mapped = snapshots.find((item) => item.id === mappedId)
     if (mapped) return mapped
   }
-  return snapshots.find((item) => item.chromeGroupId === chromeGroupId)
+
+  const byChromeId = snapshots.find((item) => item.chromeGroupId === chromeGroupId)
+  if (byChromeId) return byChromeId
+
+  if (groupName) {
+    return findPinnedSnapshotByName(snapshots, groupName)
+  }
+
+  return undefined
 }
 
 chrome.runtime.onInstalled.addListener(async () => {
@@ -100,14 +114,16 @@ async function getActiveTabGroups(): Promise<ActiveTabGroup[]> {
       try {
         const group = await chrome.tabGroups.get(chromeGroupId)
         const urls = await getTabsInGroup(chromeGroupId)
-        const snapshotId = groupSnapshotMap.get(chromeGroupId)
-        const snapshot = snapshotId
-          ? data.tabGroupSnapshots.find((s) => s.id === snapshotId)
-          : data.tabGroupSnapshots.find((s) => s.chromeGroupId === chromeGroupId)
+        const groupName = group.title || '未命名分组'
+        const snapshot =
+          findSnapshotForChromeGroup(data.tabGroupSnapshots, chromeGroupId, groupName) ??
+          (groupSnapshotMap.get(chromeGroupId)
+            ? data.tabGroupSnapshots.find((s) => s.id === groupSnapshotMap.get(chromeGroupId))
+            : undefined)
 
         active.push({
           chromeGroupId,
-          name: group.title || '未命名分组',
+          name: groupName,
           color: (group.color as TabGroupColor) || 'grey',
           tabCount: urls.length,
           urls,
@@ -134,11 +150,12 @@ async function upsertSnapshotFromGroup(
     const data = await getAppData()
     const group = await chrome.tabGroups.get(chromeGroupId)
     const urls = await getTabsInGroup(chromeGroupId)
-    const existing = findSnapshotForChromeGroup(data.tabGroupSnapshots, chromeGroupId)
+    const groupName = group.title || '未命名分组'
+    const existing = findSnapshotForChromeGroup(data.tabGroupSnapshots, chromeGroupId, groupName)
 
     const snapshot: TabGroupSnapshot = {
       id: existing?.id ?? generateId(),
-      name: group.title || '未命名分组',
+      name: groupName,
       color: (group.color as TabGroupColor) || 'grey',
       pinned,
       urls,
@@ -146,9 +163,12 @@ async function upsertSnapshotFromGroup(
       chromeGroupId,
     }
 
-    const others = data.tabGroupSnapshots.filter(
-      (item) => item.id !== snapshot.id && item.chromeGroupId !== chromeGroupId,
-    )
+    const others = data.tabGroupSnapshots.filter((item) => {
+      if (item.id === snapshot.id) return false
+      if (item.chromeGroupId === chromeGroupId) return false
+      if (pinned && normalizeTabGroupName(item.name) === normalizeTabGroupName(groupName)) return false
+      return true
+    })
     const nextSnapshots = pinned ? [...others, snapshot] : others.filter((item) => item.id !== snapshot.id)
     const deduped = dedupeTabGroupSnapshots(nextSnapshots)
 
@@ -262,8 +282,8 @@ async function persistPendingGroups(tempIds: string[]): Promise<void> {
   for (const group of selected) {
     const existing =
       group.chromeGroupId !== undefined
-        ? findSnapshotForChromeGroup(snapshots, group.chromeGroupId)
-        : snapshots.find((item) => item.pinned && item.name === group.name)
+        ? findSnapshotForChromeGroup(snapshots, group.chromeGroupId, group.name)
+        : findPinnedSnapshotByName(snapshots, group.name)
 
     const snapshot: TabGroupSnapshot = {
       id: existing?.id ?? generateId(),
@@ -275,9 +295,12 @@ async function persistPendingGroups(tempIds: string[]): Promise<void> {
       chromeGroupId: group.chromeGroupId,
     }
 
-    snapshots = snapshots.filter(
-      (item) => item.id !== snapshot.id && item.chromeGroupId !== group.chromeGroupId,
-    )
+    snapshots = snapshots.filter((item) => {
+      if (item.id === snapshot.id) return false
+      if (group.chromeGroupId !== undefined && item.chromeGroupId === group.chromeGroupId) return false
+      if (normalizeTabGroupName(item.name) === normalizeTabGroupName(group.name)) return false
+      return true
+    })
     snapshots.push(snapshot)
 
     if (group.chromeGroupId !== undefined) {
@@ -332,7 +355,11 @@ chrome.tabGroups.onUpdated.addListener((group) => {
       groupUpdateTimers.delete(group.id)
       void (async () => {
         const data = await getAppData()
-        const snapshot = findSnapshotForChromeGroup(data.tabGroupSnapshots, group.id)
+        const snapshot = findSnapshotForChromeGroup(
+          data.tabGroupSnapshots,
+          group.id,
+          group.title || '未命名分组',
+        )
         if (!snapshot?.pinned) return
         groupSnapshotMap.set(group.id, snapshot.id)
         await upsertSnapshotFromGroup(group.id, true)
